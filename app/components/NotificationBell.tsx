@@ -338,7 +338,7 @@ export default function NotificationBell() {
                           </span>
                         )}
                         <p className="text-[10px] font-medium text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">
-                          By {notif.created_by.toUpperCase()}
+                          By {(notif.created_by || "Client").toUpperCase()}
                         </p>
                       </div>
                     </div>
