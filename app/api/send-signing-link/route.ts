@@ -16,7 +16,10 @@ export async function POST(request: NextRequest) {
       vehicleReg,
       expiryDays,
       expiresAt,
+      formTitle,
     } = await request.json();
+
+    const docLabel = formTitle || "Rental Agreement";
 
     if (!email || !signingUrl) {
       return NextResponse.json(
@@ -45,12 +48,12 @@ export async function POST(request: NextRequest) {
 
     const htmlBody = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; color: #111827;">
-        <h2 style="color: #15803d; margin-top: 0;">Go Green Car Hire Ltd — Rental Agreement Signature</h2>
+        <h2 style="color: #15803d; margin-top: 0;">Go Green Car Hire Ltd — ${docLabel} Signature</h2>
         <p>Dear ${hirerName || "Customer"},</p>
-        <p>Please review and sign your Rental Agreement${claimId ? ` for Claim <strong>#${claimId}</strong>` : ""}${vehicleReg ? ` (Vehicle: <strong>${vehicleReg}</strong>)` : ""}.</p>
+        <p>Please review and sign your ${docLabel}${claimId ? ` for Claim <strong>#${claimId}</strong>` : ""}${vehicleReg ? ` (Vehicle: <strong>${vehicleReg}</strong>)` : ""}.</p>
         <div style="margin: 28px 0; text-align: center;">
           <a href="${signingUrl}" style="background-color: #16a34a; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">
-            Review &amp; Sign Agreement
+            Review &amp; Sign ${docLabel}
           </a>
         </div>
         <p style="font-size: 13px; color: #4b5563;">
@@ -71,7 +74,7 @@ export async function POST(request: NextRequest) {
       from: `"Go Green Car Hire" <${EMAIL_USER}>`,
       to: email,
       replyTo: "info@gogreenhire.co.uk",
-      subject: `Action Required: Sign Your Rental Agreement${claimId ? ` (#${claimId})` : ""}`,
+      subject: `Action Required: Sign Your ${docLabel}${claimId ? ` (#${claimId})` : ""}`,
       html: htmlBody,
     });
 

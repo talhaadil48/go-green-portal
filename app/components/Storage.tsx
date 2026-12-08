@@ -9,6 +9,29 @@ import PDFShareButton from "./PDFShareButton";
 import { UnsavedChangesContext } from "../claim/[id]/page";
 import Cookies from "js-cookie";  
 import api from "@/lib/axios";
+import {
+  Send,
+  Copy,
+  Check,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  RefreshCw,
+  X,
+} from "lucide-react";
+
+interface StorageSigningStatus {
+  status: "not_sent" | "pending" | "signed" | "expired" | "revoked";
+  token?: string | null;
+  client_email?: string | null;
+  sent_by?: string | null;
+  sent_at?: string | null;
+  expires_at?: string | null;
+  signed_at?: string | null;
+  days_remaining?: number;
+  hours_remaining?: number;
+}
+
 interface ClaimProps {
   claimId: string;
 }
@@ -66,6 +89,15 @@ export function StorageRecoveryAgreement({ claimId }: ClaimProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isFetching, setIsFetching] = useState(true);
+
+  const [hasSavedRecord, setHasSavedRecord] = useState(false);
+  const [signingStatus, setSigningStatus] = useState<StorageSigningStatus>({ status: "not_sent" });
+  const [showSignModal, setShowSignModal] = useState(false);
+  const [signClientEmail, setSignClientEmail] = useState("");
+  const [signExpiryDays, setSignExpiryDays] = useState<number>(7);
+  const [isSendingSignLink, setIsSendingSignLink] = useState(false);
+  const [copiedSignLink, setCopiedSignLink] = useState(false);
+  const [signModalFeedback, setSignModalFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const clientSigRef = useRef<any>(null);   // for ref.clear() if supported
   const ownerSigRef = useRef<any>(null);
@@ -198,8 +230,20 @@ export function StorageRecoveryAgreement({ claimId }: ClaimProps) {
         setSignatures((prev) => ({ ...prev, owner_signature: null }));
         setIsOwnerSigFromApi(false);
       }
+
+      setHasSavedRecord(true);
+      if (data.signing_status) {
+        setSigningStatus(data.signing_status);
+        if (data.signing_status.client_email) {
+          setSignClientEmail(data.signing_status.client_email);
+        }
+      } else {
+        setSigningStatus({ status: "not_sent" });
+      }
     } catch (err: any) {
       if (axios.isAxiosError(err) && err.response?.status === 404) {
+        setHasSavedRecord(false);
+        setSigningStatus({ status: "not_sent" });
         console.log("Storage form not found (404) → showing blank form");
       } else {
         console.error("Fetch error:", err);
@@ -334,6 +378,97 @@ export function StorageRecoveryAgreement({ claimId }: ClaimProps) {
     return true;
   };
 
+  const handleSendSigningLink = async (sendEmail: boolean) => {
+    const targetClaimId = currentClaimId || claimId;
+    if (!targetClaimId || !hasSavedRecord) return;
+
+    if (sendEmail && !signClientEmail.trim()) {
+      setSignModalFeedback({ type: "error", text: "Please enter the client's email address." });
+      return;
+    }
+
+    setIsSendingSignLink(true);
+    setSignModalFeedback(null);
+    try {
+      const res = await api.post(
+        `/post/storage-forms/${encodeURIComponent(targetClaimId)}/create-signing-link`,
+        {
+          client_email: signClientEmail.trim() || null,
+          sent_by: username || "Staff",
+          expiry_days: signExpiryDays,
+        },
+        { headers: { requiresAuth: true } }
+      );
+
+      const newStatus: StorageSigningStatus = res.data.signing_status;
+      setSigningStatus(newStatus);
+      const signingUrl = `${window.location.origin}/sign/storage/${newStatus.token}`;
+
+      if (sendEmail) {
+        await fetch("/api/send-signing-link", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: signClientEmail.trim(),
+            signingUrl,
+            claimId: targetClaimId,
+            hirerName: String(formData.name || ""),
+            vehicleReg: String(formData.registration_number || ""),
+            expiryDays: signExpiryDays,
+            expiresAt: newStatus.expires_at,
+            formTitle: "Storage & Recovery Agreement",
+          }),
+        });
+        setSignModalFeedback({
+          type: "success",
+          text: `Signing link emailed to ${signClientEmail.trim()} (expires in ${signExpiryDays} days).`,
+        });
+      } else {
+        await navigator.clipboard.writeText(signingUrl);
+        setCopiedSignLink(true);
+        setTimeout(() => setCopiedSignLink(false), 2500);
+        setSignModalFeedback({
+          type: "success",
+          text: `Signing link created & copied to clipboard (expires in ${signExpiryDays} days).`,
+        });
+      }
+    } catch (err: any) {
+      console.error("Failed to create storage signing link:", err);
+      setSignModalFeedback({
+        type: "error",
+        text: err?.response?.data?.detail || "Failed to generate signing link.",
+      });
+    } finally {
+      setIsSendingSignLink(false);
+    }
+  };
+
+  const handleRevokeSigningLink = async () => {
+    const targetClaimId = currentClaimId || claimId;
+    if (!targetClaimId) return;
+    if (!confirm("Cancel the active signing link? The client will no longer be able to use it.")) {
+      return;
+    }
+    try {
+      const res = await api.post(
+        `/post/storage-forms/${encodeURIComponent(targetClaimId)}/revoke-signing-link`,
+        {},
+        { headers: { requiresAuth: true } }
+      );
+      setSigningStatus(res.data.signing_status || { status: "revoked" });
+    } catch (err) {
+      console.error("Failed to revoke storage signing link:", err);
+    }
+  };
+
+  const handleCopySigningLink = async () => {
+    if (!signingStatus?.token) return;
+    const url = `${window.location.origin}/sign/storage/${signingStatus.token}`;
+    await navigator.clipboard.writeText(url);
+    setCopiedSignLink(true);
+    setTimeout(() => setCopiedSignLink(false), 2500);
+  };
+
   if (isFetching) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-green-50 via-white to-green-50">
@@ -346,20 +481,176 @@ export function StorageRecoveryAgreement({ claimId }: ClaimProps) {
     <div className="min-h-screen bg-gradient-to-br from-green-50 via-white to-green-50 py-12">
       <div className="max-w-6xl mx-auto px-6">
         <div className="bg-white/95 backdrop-blur-md shadow-2xl rounded-3xl p-10 border border-green-100">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-10">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-8">
             <h2 className="text-2xl font-bold text-green-800 text-center sm:text-left tracking-tight">
               Storage and Recovery Invoice and Agreement
             </h2>
-            <PDFShareButton
-              formData={{
-                title: "Storage & Recovery Agreement",
-                formType: "storage-recovery",
-                claimId: currentClaimId,
-                data: formData,
-                signatures: signatures,
-              }}
-            />
+            <div className="flex items-center gap-3 flex-wrap">
+              <button
+                type="button"
+                disabled={!hasSavedRecord}
+                onClick={() => {
+                  setSignModalFeedback(null);
+                  setShowSignModal(true);
+                }}
+                title={
+                  hasSavedRecord
+                    ? "Send storage form link to client for remote signature"
+                    : "Save this storage form first before sending for signature"
+                }
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl transition font-medium text-sm ${
+                  hasSavedRecord
+                    ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
+                    : "bg-gray-200 text-gray-400 cursor-not-allowed"
+                }`}
+              >
+                <Send className="h-4 w-4" />
+                <span>Send for Signature</span>
+              </button>
+
+              <PDFShareButton
+                formData={{
+                  title: "Storage & Recovery Agreement",
+                  formType: "storage-recovery",
+                  claimId: currentClaimId,
+                  data: formData,
+                  signatures: signatures,
+                }}
+              />
+            </div>
           </div>
+
+          {/* ─── Remote Signature Progress Banner ─── */}
+          {hasSavedRecord && (
+            <div
+              className={`mb-8 rounded-2xl border p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 ${
+                signingStatus.status === "signed"
+                  ? "bg-green-50 border-green-200"
+                  : signingStatus.status === "pending"
+                  ? "bg-amber-50 border-amber-200"
+                  : signingStatus.status === "expired"
+                  ? "bg-red-50 border-red-200"
+                  : "bg-gray-50 border-gray-200"
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                {signingStatus.status === "signed" ? (
+                  <CheckCircle2 className="h-5 w-5 text-green-600 mt-0.5 shrink-0" />
+                ) : signingStatus.status === "pending" ? (
+                  <Clock className="h-5 w-5 text-amber-600 mt-0.5 shrink-0" />
+                ) : signingStatus.status === "expired" ? (
+                  <XCircle className="h-5 w-5 text-red-600 mt-0.5 shrink-0" />
+                ) : (
+                  <Send className="h-5 w-5 text-gray-500 mt-0.5 shrink-0" />
+                )}
+
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-sm text-gray-900">
+                      {signingStatus.status === "signed"
+                        ? "Client Signature Completed"
+                        : signingStatus.status === "pending"
+                        ? "Sent to Client — Awaiting Signature"
+                        : signingStatus.status === "expired"
+                        ? "Signing Link Expired"
+                        : signingStatus.status === "revoked"
+                        ? "Signing Link Revoked"
+                        : "Signature Not Sent Yet"}
+                    </span>
+
+                    {signingStatus.status === "pending" && (
+                      <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-200/70 text-amber-900">
+                        {(signingStatus.days_remaining || 0) > 0
+                          ? `Expires in ${signingStatus.days_remaining} day${
+                              signingStatus.days_remaining === 1 ? "" : "s"
+                            }`
+                          : `Expires in ${signingStatus.hours_remaining || 1} hour${
+                              signingStatus.hours_remaining === 1 ? "" : "s"
+                            }`}
+                      </span>
+                    )}
+
+                    <span className="text-xs text-gray-600 bg-white/80 px-2.5 py-0.5 rounded-full border border-gray-200">
+                      Client Signature: {signatures.client_signature ? "1/1" : "0/1"}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-gray-600">
+                    {signingStatus.status === "signed" && signingStatus.signed_at
+                      ? `Signed on ${new Date(signingStatus.signed_at).toLocaleString("en-GB")}${
+                          signingStatus.client_email ? ` (${signingStatus.client_email})` : ""
+                        }`
+                      : signingStatus.status === "pending"
+                      ? `Sent ${
+                          signingStatus.sent_at
+                            ? new Date(signingStatus.sent_at).toLocaleDateString("en-GB")
+                            : ""
+                        }${signingStatus.client_email ? ` to ${signingStatus.client_email}` : ""} • Valid until ${
+                          signingStatus.expires_at
+                            ? new Date(signingStatus.expires_at).toLocaleDateString("en-GB")
+                            : ""
+                        }`
+                      : signingStatus.status === "expired"
+                      ? `The previous link expired${
+                          signingStatus.expires_at
+                            ? ` on ${new Date(signingStatus.expires_at).toLocaleDateString("en-GB")}`
+                            : ""
+                        }. Send a new link for the client to sign.`
+                      : "Send a secure signing link so the client can review and sign remotely."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {signingStatus.status === "pending" && signingStatus.token && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCopySigningLink}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 text-xs font-medium transition"
+                    >
+                      {copiedSignLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedSignLink ? "Copied!" : "Copy Link"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSignModalFeedback(null);
+                        setShowSignModal(true);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium transition"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Resend
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRevokeSigningLink}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium transition"
+                    >
+                      Revoke
+                    </button>
+                  </>
+                )}
+
+                {(signingStatus.status === "not_sent" ||
+                  signingStatus.status === "expired" ||
+                  signingStatus.status === "revoked") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSignModalFeedback(null);
+                      setShowSignModal(true);
+                    }}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {signingStatus.status === "expired" ? "Send New Link" : "Send Link"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-10">
             {/* Client Details */}
@@ -827,6 +1118,92 @@ export function StorageRecoveryAgreement({ claimId }: ClaimProps) {
           </form>
         </div>
       </div>
+
+      {/* ─── Send Storage Form for Client Signature Modal ─── */}
+      {showSignModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-5 border border-gray-200">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                <Send className="h-5 w-5 text-blue-600" />
+                Send Storage Form for Signature
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowSignModal(false)}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Client Email Address
+                </label>
+                <input
+                  type="email"
+                  value={signClientEmail}
+                  onChange={(e) => setSignClientEmail(e.target.value)}
+                  placeholder="client@example.com"
+                  style={{ textTransform: "none" }}
+                  className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm normal-case focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Link Expiry
+                </label>
+                <select
+                  value={signExpiryDays}
+                  onChange={(e) => setSignExpiryDays(Number(e.target.value))}
+                  className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                >
+                  <option value={3}>3 Days</option>
+                  <option value={7}>7 Days (Recommended)</option>
+                  <option value={14}>14 Days</option>
+                  <option value={30}>30 Days</option>
+                </select>
+              </div>
+
+              {signModalFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-medium ${
+                    signModalFeedback.type === "success"
+                      ? "bg-green-50 text-green-800 border border-green-200"
+                      : "bg-red-50 text-red-700 border border-red-200"
+                  }`}
+                >
+                  {signModalFeedback.text}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isSendingSignLink}
+                onClick={() => handleSendSigningLink(true)}
+                className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white text-sm font-semibold transition"
+              >
+                <Send className="h-4 w-4" />
+                {isSendingSignLink ? "Sending..." : "Send Email Link"}
+              </button>
+              <button
+                type="button"
+                disabled={isSendingSignLink}
+                onClick={() => handleSendSigningLink(false)}
+                className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 disabled:bg-gray-100 text-gray-800 text-sm font-semibold transition"
+              >
+                <Copy className="h-4 w-4" />
+                Copy Link Only
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
