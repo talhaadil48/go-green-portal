@@ -271,10 +271,9 @@ export default function PublicSignRentalAgreementPage() {
         car?.date_out || car?.date_in
           ? ` • ${car.date_out || "—"} to ${car.date_in || "—"}`
           : "";
-      const rate = car?.rate_per_day ? ` • £${car.rate_per_day}/day` : "";
       return {
         title: `Change of Vehicle Signature — ${carLabel}`,
-        subtitle: `I accept the change of hire vehicle${dates}${rate}.`,
+        subtitle: `I accept the change of hire vehicle${dates}.`,
       };
     }
     return (
@@ -328,7 +327,7 @@ export default function PublicSignRentalAgreementPage() {
           <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-5 space-y-2.5">
             <div className="flex items-center gap-2 font-semibold text-gray-800 text-sm">
               <Car className="w-4 h-4 text-green-600" />
-              <span>Hire Vehicle &amp; Rates</span>
+              <span>Hire Vehicle &amp; Details</span>
             </div>
             <div className="text-sm text-gray-700 space-y-1">
               <p>
@@ -340,12 +339,6 @@ export default function PublicSignRentalAgreementPage() {
                 <span className="text-gray-500">Hire Period:</span>{" "}
                 {agreement.hire_vehicle_date_out || agreement.valid_from || "—"} to{" "}
                 {agreement.hire_vehicle_date_in || agreement.valid_till || "—"}
-              </p>
-              <p>
-                <span className="text-gray-500">Daily Rate:</span>{" "}
-                {agreement.hire_vehicle_rate_per_day || agreement.daily_rate
-                  ? `£${agreement.hire_vehicle_rate_per_day || agreement.daily_rate}`
-                  : "—"}
               </p>
               <p>
                 <span className="text-gray-500">Policy Excess / Deposit:</span>{" "}
