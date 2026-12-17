@@ -10,6 +10,20 @@ import DrawingCanvas from "./DrawingCanvas";
 import PDFShareButton from "./PDFShareButton";
 import { UnsavedChangesContext } from "../claim/[id]/page";
 import Cookies from "js-cookie";
+import Link from "next/link";
+import { AlertTriangle } from "lucide-react";
+
+interface ThirdPartyRegMatch {
+  claim_id: string;
+  claimant_name?: string | null;
+  claim_type?: string | null;
+  accident_date?: string | null;
+  third_party_name?: string | null;
+  third_party_vehicle_make?: string | null;
+  third_party_vehicle_model?: string | null;
+  third_party_registration?: string | null;
+}
+
 interface ClaimProps {
   claimId: string;
 }
@@ -128,6 +142,9 @@ export function AccidentClaimForm({ claimId }: ClaimProps) {
   const [hasWitness, setHasWitness] = useState<boolean | null>(null);
   const [isWitnessFromApi, setIsWitnessFromApi] = useState(false);
 
+  const [tpRegMatches, setTpRegMatches] = useState<ThirdPartyRegMatch[]>([]);
+  const [checkingTpReg, setCheckingTpReg] = useState(false);
+
   const sigRef = useRef<{ clear: () => void } | null>(null);
 
   useEffect(() => {
@@ -148,6 +165,48 @@ export function AccidentClaimForm({ claimId }: ClaimProps) {
   useEffect(() => {
     setCurrentClaimId(claimId);
   }, [claimId]);
+
+  useEffect(() => {
+    const rawReg = String(formData.third_party_registration || "");
+    const normalized = rawReg.replace(/\s+/g, "").toUpperCase();
+
+    if (!normalized) {
+      setTpRegMatches([]);
+      setCheckingTpReg(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCheckingTpReg(true);
+      try {
+        const res = await api.get("/api/accident-claims/check-third-party-reg", {
+          params: {
+            reg: rawReg,
+            exclude_claim_id: currentClaimId || claimId,
+          },
+          headers: { requiresAuth: true },
+        });
+        if (!cancelled) {
+          setTpRegMatches(res.data?.matches || []);
+        }
+      } catch (err) {
+        console.error("Failed to check third-party registration:", err);
+        if (!cancelled) {
+          setTpRegMatches([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setCheckingTpReg(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [formData.third_party_registration, currentClaimId, claimId]);
 
   const fetchClaim = async () => {
     setIsFetching(true);
@@ -858,6 +917,69 @@ export function AccidentClaimForm({ claimId }: ClaimProps) {
                   />
                 </div>
               </div>
+
+              {checkingTpReg && (
+                <p className="text-xs text-gray-500 italic">
+                  Checking existing claims for matching third-party registration...
+                </p>
+              )}
+
+              {!checkingTpReg && tpRegMatches.length > 0 && (
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-amber-900 font-semibold text-sm">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                    <span>
+                      Third-Party Registration Matches {tpRegMatches.length} Existing Claim
+                      {tpRegMatches.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {tpRegMatches.map((m) => (
+                      <div
+                        key={m.claim_id}
+                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white rounded-xl border border-amber-200 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="space-y-0.5 text-gray-700">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Link
+                              href={`/claim/${m.claim_id}`}
+                              target="_blank"
+                              className="font-bold text-blue-700 hover:underline"
+                            >
+                              Claim #{m.claim_id}
+                            </Link>
+                            {m.claimant_name && (
+                              <span className="text-gray-800 font-medium">
+                                • {m.claimant_name}
+                              </span>
+                            )}
+                            {m.accident_date && (
+                              <span className="text-gray-500">
+                                • Accident: {m.accident_date}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-gray-500">
+                            TP Vehicle:{" "}
+                            {[m.third_party_vehicle_make, m.third_party_vehicle_model]
+                              .filter(Boolean)
+                              .join(" ") || "—"}
+                            {m.third_party_registration ? ` (${m.third_party_registration})` : ""}
+                            {m.third_party_name ? ` • Driver: ${m.third_party_name}` : ""}
+                          </div>
+                        </div>
+                        <Link
+                          href={`/claim/${m.claim_id}`}
+                          target="_blank"
+                          className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition self-start sm:self-center shrink-0"
+                        >
+                          Open Claim
+                        </Link>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div>
