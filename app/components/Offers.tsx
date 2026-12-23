@@ -25,6 +25,9 @@ interface OfferEntry {
   amount: number | null;
   date: string | null;
   status: string | null;
+  expected_full_date?: string | null;
+  expected_days?: number | null;
+  note?: string | null;
 }
 
 interface Offer {
@@ -101,11 +104,47 @@ function deriveGlobalStatus(offer: Offer): string {
   return latest?.status ?? "";
 }
 
+function getTotalPaidAmount(offers: OfferEntry[]): number {
+  return offers.reduce((sum, o) => {
+    const st = (o.status || "").toLowerCase();
+    if ((st === "paid" || st === "interim") && o.amount != null) {
+      return sum + Number(o.amount);
+    }
+    return sum;
+  }, 0);
+}
+
+function getExpectedDueBadge(expectedDate?: string | null): { label: string; cls: string } | null {
+  if (!expectedDate) return null;
+  const due = new Date(expectedDate.slice(0, 10) + "T00:00:00");
+  if (isNaN(due.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  if (diffDays > 0) {
+    return {
+      label: `Due in ${diffDays}d`,
+      cls: "bg-amber-100 text-amber-800 border border-amber-200",
+    };
+  }
+  if (diffDays === 0) {
+    return {
+      label: "Due today",
+      cls: "bg-orange-100 text-orange-800 border border-orange-200",
+    };
+  }
+  return {
+    label: `Overdue ${Math.abs(diffDays)}d`,
+    cls: "bg-red-100 text-red-700 border border-red-200",
+  };
+}
+
 // Status ranking used purely for sorting (so it's deterministic & meaningful,
 // not alphabetical noise)
 const STATUS_RANK: Record<string, number> = {
-  paid: 3,
-  accepted: 2,
+  paid: 4,
+  accepted: 3,
+  interim: 2,
   rejected: 1,
   "": 0,
 };
@@ -118,6 +157,7 @@ const STATUS_OPTIONS = [
   { value: "", label: "All Statuses" },
   { value: "blank", label: "No Offer / Blank" },
   { value: "paid", label: "Paid" },
+  { value: "interim", label: "Interim" },
   { value: "accepted", label: "Accepted" },
   { value: "rejected", label: "Rejected" },
 ];
@@ -134,6 +174,7 @@ function GlobalStatusBadge({ status }: { status: string | null }) {
   }
   const map: Record<string, string> = {
     paid: "bg-emerald-100 text-emerald-800",
+    interim: "bg-amber-100 text-amber-800",
     accepted: "bg-blue-100 text-blue-800",
     rejected: "bg-red-100 text-red-700",
   };
@@ -172,6 +213,7 @@ function OfferStatusDot({ status }: { status: string | null }) {
   if (!status) return null;
   const map: Record<string, string> = {
     paid: "bg-emerald-500",
+    interim: "bg-amber-500",
     accepted: "bg-blue-500",
     sent: "bg-amber-400",
   };
@@ -243,9 +285,13 @@ function OfferHistoryModal({
                 const amtColor =
                   entry.status === "paid"
                     ? "text-emerald-700 font-semibold"
-                    : entry.status === "accepted"
-                      ? "text-blue-700 font-semibold"
-                      : "text-gray-700";
+                    : entry.status === "interim"
+                      ? "text-amber-700 font-semibold"
+                      : entry.status === "accepted"
+                        ? "text-blue-700 font-semibold"
+                        : "text-gray-700";
+                const dueBadge =
+                  entry.status === "interim" ? getExpectedDueBadge(entry.expected_full_date) : null;
 
                 return (
                   <div
@@ -262,7 +308,7 @@ function OfferHistoryModal({
 
                     {/* Details */}
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className={entry.amount != null ? amtColor : "text-slate-400"}>
                           {formatCurrency(entry.amount)}
                         </span>
@@ -272,13 +318,28 @@ function OfferHistoryModal({
                             Latest
                           </span>
                         )}
+                        {dueBadge && (
+                          <span className={`px-2 py-0.5 text-[10px] font-semibold rounded-full ${dueBadge.cls}`}>
+                            {dueBadge.label}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-gray-500 mt-0.5">
                         {formatDate(entry.date)}
                         {entry.status && entry.amount != null && (
                           <span className="ml-2 text-gray-400">• {entry.status}</span>
                         )}
+                        {entry.expected_full_date && (
+                          <span className="ml-2 text-amber-700">
+                            • Full due: {formatDate(entry.expected_full_date)}
+                          </span>
+                        )}
                       </p>
+                      {entry.note && (
+                        <p className="text-xs text-gray-600 mt-1 italic">
+                          &ldquo;{entry.note}&rdquo;
+                        </p>
+                      )}
                     </div>
                   </div>
                 );
@@ -315,7 +376,14 @@ export default function OffersManagementPage() {
 
   // Editing — one offer entry at a time
   const [editKey, setEditKey] = useState<{ claimId: string; offerIndex: number } | null>(null);
-  const [editForm, setEditForm] = useState({ amount: "", date: "", offerStatus: "rejected" });
+  const [editForm, setEditForm] = useState({
+    amount: "",
+    date: "",
+    offerStatus: "rejected",
+    expectedFullDate: "",
+    expectedDays: "",
+    note: "",
+  });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -414,13 +482,23 @@ export default function OffersManagementPage() {
       amount: entry?.amount?.toString() ?? "",
       date: entry?.date ? entry.date.slice(0, 10) : "",
       offerStatus: entry?.status ?? "rejected",
+      expectedFullDate: entry?.expected_full_date ? entry.expected_full_date.slice(0, 10) : "",
+      expectedDays: entry?.expected_days != null ? String(entry.expected_days) : "",
+      note: entry?.note ?? "",
     });
     setSaveError(null);
   };
 
   const cancelEdit = () => {
     setEditKey(null);
-    setEditForm({ amount: "", date: "", offerStatus: "rejected" });
+    setEditForm({
+      amount: "",
+      date: "",
+      offerStatus: "rejected",
+      expectedFullDate: "",
+      expectedDays: "",
+      note: "",
+    });
     setSaveError(null);
     setCreatingNewOfferForClaimId(null);
   };
@@ -445,6 +523,14 @@ export default function OffersManagementPage() {
       const amountVal = hasAmount ? Number(editForm.amount) : null;
       const dateVal = hasDate ? editForm.date.trim() : null;
       const offerStatVal = hasAmount ? editForm.offerStatus : null;
+      const interimMeta =
+        offerStatVal === "interim"
+          ? {
+              expected_full_date: editForm.expectedFullDate || null,
+              expected_days: editForm.expectedDays ? Number(editForm.expectedDays) : null,
+              note: editForm.note.trim() || null,
+            }
+          : {};
 
       if (isNewOffer) {
         // ── Creating a brand-new offer: require at least amount & date ──
@@ -456,7 +542,7 @@ export default function OffersManagementPage() {
 
         await api.post(
           "/api/offers",
-          { claim_id: claimId, offer: { amount: amountVal, date: dateVal, status: offerStatVal }, seen: true },
+          { claim_id: claimId, offer: { amount: amountVal, date: dateVal, status: offerStatVal, ...interimMeta }, seen: true },
           { headers: { requiresAuth: true } }
         );
       } else {
@@ -465,7 +551,7 @@ export default function OffersManagementPage() {
           ? { offer_index: editKey.offerIndex, offer: null }
           : {
             offer_index: editKey.offerIndex,
-            offer: { amount: amountVal, date: dateVal, status: offerStatVal },
+            offer: { amount: amountVal, date: dateVal, status: offerStatVal, ...interimMeta },
           };
 
         const res = await api.put(`/api/offers/${offer.claim_id}`, payload, { headers: { requiresAuth: true } });
@@ -497,7 +583,14 @@ export default function OffersManagementPage() {
     // Open the inline form with empty fields — NO API call at this point
     setCreatingNewOfferForClaimId(claimId);
     setEditKey({ claimId, offerIndex: newOfferIndex });
-    setEditForm({ amount: "", date: "", offerStatus: "rejected" });
+    setEditForm({
+      amount: "",
+      date: "",
+      offerStatus: "rejected",
+      expectedFullDate: "",
+      expectedDays: "",
+      note: "",
+    });
     setSaveError(null);
   };
 
@@ -566,10 +659,22 @@ export default function OffersManagementPage() {
 
   const calculateOfferPercentage = (offer: Offer): number => {
     const latest = resolveLatestOffer(offer);
-    const offerAmount = latest?.amount ?? null;
     const hireStorage = offer.hire_storage ?? null;
 
-    if (offerAmount === null || hireStorage === null || hireStorage === 0) {
+    if (hireStorage === null || hireStorage === 0) {
+      return 0;
+    }
+
+    const latestStatus = (latest?.status || "").toLowerCase();
+    if (latestStatus === "interim" || latestStatus === "paid") {
+      const totalPaid = getTotalPaidAmount(offer.offers || []);
+      if (totalPaid > 0) {
+        return (totalPaid / hireStorage) * 100;
+      }
+    }
+
+    const offerAmount = latest?.amount ?? null;
+    if (offerAmount === null) {
       return 0;
     }
 
@@ -936,16 +1041,44 @@ export default function OffersManagementPage() {
                           </td>
                           {/* Latest Offer Amount */}
                           <td className="px-3 py-1.5 border-r border-gray-300 text-right group/cell">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <OfferStatusDot status={latest?.amount != null ? latest.status : null} />
-                              <span className={latest?.amount != null
-                                ? latest.status === "paid" ? "text-emerald-700 font-semibold"
-                                  : latest.status === "accepted" ? "text-blue-700 font-semibold"
-                                    : "text-gray-700"
-                                : "text-slate-400"
-                              }>
-                                {formatCurrency(latest?.amount ?? null)}
-                              </span>
+                            <div className="flex flex-col items-end gap-0.5">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <OfferStatusDot status={latest?.amount != null ? latest.status : null} />
+                                <span className={latest?.amount != null
+                                  ? latest.status === "paid" ? "text-emerald-700 font-semibold"
+                                    : latest.status === "interim" ? "text-amber-700 font-semibold"
+                                      : latest.status === "accepted" ? "text-blue-700 font-semibold"
+                                        : "text-gray-700"
+                                  : "text-slate-400"
+                                }>
+                                  {formatCurrency(latest?.amount ?? null)}
+                                </span>
+                              </div>
+                              {latest?.status === "interim" && (() => {
+                                const totalPaid = getTotalPaidAmount(offer.offers || []);
+                                const remaining =
+                                  offer.hire_storage != null ? Math.max(0, offer.hire_storage - totalPaid) : null;
+                                const dueBadge = getExpectedDueBadge(latest.expected_full_date);
+                                return (
+                                  <div className="flex items-center gap-1 flex-wrap justify-end">
+                                    {totalPaid > (latest.amount ?? 0) && (
+                                      <span className="text-[10px] font-medium text-amber-700">
+                                        Rec: {formatCurrency(totalPaid)}
+                                      </span>
+                                    )}
+                                    {remaining != null && (
+                                      <span className="text-[10px] text-gray-500">
+                                        Rem: {formatCurrency(remaining)}
+                                      </span>
+                                    )}
+                                    {dueBadge && (
+                                      <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-semibold ${dueBadge.cls}`}>
+                                        {dueBadge.label}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </td>
                           {/* Latest Offer Date */}
@@ -1057,7 +1190,7 @@ export default function OffersManagementPage() {
                                     Status
                                   </label>
                                   <div className="flex gap-1 bg-gray-100 p-1 rounded-lg">
-                                    {(["rejected", "accepted", "paid"] as const).map((s) => {
+                                    {(["rejected", "accepted", "interim", "paid"] as const).map((s) => {
                                       const isActive = editForm.offerStatus === s;
                                       return (
                                         <button
@@ -1067,9 +1200,11 @@ export default function OffersManagementPage() {
                                           className={`flex-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-all duration-200 ${isActive
                                               ? s === "paid"
                                                 ? "bg-emerald-500 text-white shadow-sm"
-                                                : s === "accepted"
-                                                  ? "bg-blue-500 text-white shadow-sm"
-                                                  : "bg-red-500 text-white shadow-sm"
+                                                : s === "interim"
+                                                  ? "bg-amber-500 text-white shadow-sm"
+                                                  : s === "accepted"
+                                                    ? "bg-blue-500 text-white shadow-sm"
+                                                    : "bg-red-500 text-white shadow-sm"
                                               : "text-gray-600 hover:text-gray-900 hover:bg-white"
                                             }`}
                                         >
@@ -1079,6 +1214,66 @@ export default function OffersManagementPage() {
                                     })}
                                   </div>
                                 </div>
+
+                                {editForm.offerStatus === "interim" && (
+                                  <div className="flex flex-wrap items-end gap-3 w-full pt-2 border-t border-amber-200/70">
+                                    <div>
+                                      <label className="block text-[10px] font-semibold text-amber-800 uppercase tracking-wide mb-1">
+                                        Expected Complete Date
+                                      </label>
+                                      <div className="flex items-center gap-1.5">
+                                        {["7", "14", "21", "30"].map((d) => (
+                                          <button
+                                            key={d}
+                                            type="button"
+                                            onMouseDown={(e) => e.preventDefault()}
+                                            onClick={() => {
+                                              const base = editForm.date ? new Date(editForm.date) : new Date();
+                                              base.setDate(base.getDate() + Number(d));
+                                              setEditForm((p) => ({
+                                                ...p,
+                                                expectedDays: d,
+                                                expectedFullDate: base.toISOString().slice(0, 10),
+                                              }));
+                                            }}
+                                            className={`px-2 py-1 rounded text-[10px] font-semibold border transition ${
+                                              editForm.expectedDays === d
+                                                ? "bg-amber-600 text-white border-amber-600"
+                                                : "bg-white text-amber-800 border-amber-200 hover:bg-amber-100"
+                                            }`}
+                                          >
+                                            {d}d
+                                          </button>
+                                        ))}
+                                        <input
+                                          type="date"
+                                          value={editForm.expectedFullDate}
+                                          onChange={(e) =>
+                                            setEditForm((p) => ({
+                                              ...p,
+                                              expectedFullDate: e.target.value,
+                                              expectedDays: "",
+                                            }))
+                                          }
+                                          className="px-2.5 py-1.5 border border-amber-300 rounded-lg text-xs bg-white"
+                                        />
+                                      </div>
+                                    </div>
+                                    <div className="flex-1 min-w-[180px]">
+                                      <label className="block text-[10px] font-semibold text-amber-800 uppercase tracking-wide mb-1">
+                                        Note (optional)
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={editForm.note}
+                                        onChange={(e) => setEditForm((p) => ({ ...p, note: e.target.value }))}
+                                        placeholder="e.g. Balance in 14 days"
+                                        style={{ textTransform: "none" }}
+                                        className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-xs bg-white normal-case"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
 
                                 {/* Action buttons */}
                                 <div className="flex items-center gap-2 shrink-0">

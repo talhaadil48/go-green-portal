@@ -40,6 +40,9 @@ interface OfferEntry {
   amount: number | null;
   date: string | null;
   status: string | null;
+  expected_full_date?: string | null;
+  expected_days?: number | null;
+  note?: string | null;
 }
 
 interface OfferRecord {
@@ -59,9 +62,9 @@ interface LongHireInvoice {
 }
 
 type SortConfig = { key: string; direction: "asc" | "desc" } | null;
-type InvoiceStatus = "paid" | "accepted" | "rejected" | "";
+type InvoiceStatus = "paid" | "interim" | "accepted" | "rejected" | "";
 
-const STATUS_OPTIONS: InvoiceStatus[] = ["", "paid", "accepted", "rejected"];
+const STATUS_OPTIONS: InvoiceStatus[] = ["", "paid", "interim", "accepted", "rejected"];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -114,6 +117,7 @@ function statusBadge(status: string | null) {
   const normalised = status.toLowerCase();
   const styles: Record<string, string> = {
     paid: "bg-green-100 text-green-800",
+    interim: "bg-amber-100 text-amber-800",
     accepted: "bg-blue-100 text-blue-800",
     rejected: "bg-red-100 text-red-800",
   };
@@ -238,6 +242,10 @@ export default function InvoiceManagementPage() {
   const [markPaidInvoice, setMarkPaidInvoice] = useState<ClaimInvoice | null>(null);
   const [markPaidAmount, setMarkPaidAmount] = useState("");
   const [markPaidDate, setMarkPaidDate] = useState("");
+  const [markPaidType, setMarkPaidType] = useState<"paid" | "interim">("paid");
+  const [markPaidExpectedDays, setMarkPaidExpectedDays] = useState<string>("14");
+  const [markPaidExpectedDate, setMarkPaidExpectedDate] = useState("");
+  const [markPaidNote, setMarkPaidNote] = useState("");
   const [markPaidError, setMarkPaidError] = useState<string | null>(null);
   const [markPaidSaving, setMarkPaidSaving] = useState(false);
 
@@ -316,11 +324,23 @@ export default function InvoiceManagementPage() {
   }, []);
 
   // ─── Mark-paid modal handlers ──────────────────────────────────────────────
+  const addDaysToDateStr = (baseDateStr: string, days: number): string => {
+    const base = baseDateStr ? new Date(baseDateStr) : new Date();
+    if (isNaN(base.getTime())) return "";
+    base.setDate(base.getDate() + days);
+    return base.toISOString().slice(0, 10);
+  };
+
   const startMarkPaid = (inv: ClaimInvoice) => {
     const hireStorageTotal = (inv.rent_bill || 0) + (inv.storage_bill || 0);
+    const todayStr = new Date().toISOString().slice(0, 10);
     setMarkPaidInvoice(inv);
     setMarkPaidAmount(hireStorageTotal ? String(hireStorageTotal) : "");
-    setMarkPaidDate("");
+    setMarkPaidDate(todayStr);
+    setMarkPaidType("paid");
+    setMarkPaidExpectedDays("14");
+    setMarkPaidExpectedDate(addDaysToDateStr(todayStr, 14));
+    setMarkPaidNote("");
     setMarkPaidError(null);
     if (editingId === inv.id) cancelEdit();
   };
@@ -329,6 +349,10 @@ export default function InvoiceManagementPage() {
     setMarkPaidInvoice(null);
     setMarkPaidAmount("");
     setMarkPaidDate("");
+    setMarkPaidType("paid");
+    setMarkPaidExpectedDays("14");
+    setMarkPaidExpectedDate("");
+    setMarkPaidNote("");
     setMarkPaidError(null);
   };
 
@@ -349,6 +373,19 @@ export default function InvoiceManagementPage() {
       return;
     }
     const amount = Number(markPaidAmount);
+    const offerPayload: OfferEntry = {
+      amount: amount,
+      date: markPaidDate,
+      status: markPaidType,
+      ...(markPaidType === "interim"
+        ? {
+            expected_full_date: markPaidExpectedDate || null,
+            expected_days: markPaidExpectedDays ? Number(markPaidExpectedDays) : null,
+            note: markPaidNote.trim() || null,
+          }
+        : {}),
+    };
+
     setMarkPaidSaving(true);
     setMarkPaidError(null);
     try {
@@ -356,11 +393,7 @@ export default function InvoiceManagementPage() {
         "/api/offers",
         {
           claim_id: inv.claim_id,
-          offer: {
-            amount: amount,
-            date: markPaidDate,
-            status: "paid",
-          },
+          offer: offerPayload,
         },
         { headers: { requiresAuth: true } }
       );
@@ -380,6 +413,28 @@ export default function InvoiceManagementPage() {
             : item
         )
       );
+      setAllOffers((prev) => {
+        const idx = prev.findIndex((o) => o.claim_id === inv.claim_id);
+        if (idx === -1) {
+          return [
+            ...prev,
+            {
+              claim_id: inv.claim_id!,
+              offers: [offerPayload],
+              latest_offer: offerPayload,
+            },
+          ];
+        }
+        return prev.map((o) =>
+          o.claim_id === inv.claim_id
+            ? {
+                ...o,
+                offers: [...o.offers, offerPayload],
+                latest_offer: offerPayload,
+              }
+            : o
+        );
+      });
       cancelMarkPaid();
     } catch (err: any) {
       setMarkPaidError(err.response?.data?.message || err.message || "Failed.");
@@ -1501,6 +1556,37 @@ export default function InvoiceManagementPage() {
             </p>
 
             <div className="space-y-3">
+              {/* Payment Type Toggle */}
+              <div>
+                <label className="block text-[10px] font-medium text-gray-700 mb-1">
+                  Payment Type
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMarkPaidType("paid")}
+                    className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold border transition ${
+                      markPaidType === "paid"
+                        ? "bg-green-600 text-white border-green-600"
+                        : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+                    }`}
+                  >
+                    Full Payment
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarkPaidType("interim")}
+                    className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold border transition ${
+                      markPaidType === "interim"
+                        ? "bg-amber-500 text-white border-amber-500"
+                        : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+                    }`}
+                  >
+                    Interim Payment
+                  </button>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-[10px] font-medium text-gray-700 mb-0.5">
                   Payment Amount (£)
@@ -1528,12 +1614,75 @@ export default function InvoiceManagementPage() {
                   type="date"
                   value={markPaidDate}
                   onChange={(e) => {
-                    setMarkPaidDate(e.target.value);
+                    const nextDate = e.target.value;
+                    setMarkPaidDate(nextDate);
+                    if (markPaidType === "interim" && markPaidExpectedDays) {
+                      setMarkPaidExpectedDate(
+                        addDaysToDateStr(nextDate, Number(markPaidExpectedDays))
+                      );
+                    }
                     setMarkPaidError(null);
                   }}
                   className="w-full px-2 py-1.5 border border-green-200 rounded-lg focus:ring-2 focus:ring-green-400 bg-white text-xs"
                 />
               </div>
+
+              {markPaidType === "interim" && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-amber-900 mb-1">
+                      Timeframe for Full Payment
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {["7", "14", "21", "30"].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => {
+                            setMarkPaidExpectedDays(d);
+                            setMarkPaidExpectedDate(
+                              addDaysToDateStr(markPaidDate, Number(d))
+                            );
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition ${
+                            markPaidExpectedDays === d
+                              ? "bg-amber-600 text-white border-amber-600"
+                              : "bg-white text-amber-800 border-amber-200 hover:bg-amber-100"
+                          }`}
+                        >
+                          {d} days
+                        </button>
+                      ))}
+                    </div>
+                    <label className="block text-[10px] font-medium text-gray-700 mb-0.5">
+                      Expected Complete Payment Date
+                    </label>
+                    <input
+                      type="date"
+                      value={markPaidExpectedDate}
+                      onChange={(e) => {
+                        setMarkPaidExpectedDate(e.target.value);
+                        setMarkPaidExpectedDays("");
+                      }}
+                      className="w-full px-2 py-1.5 border border-amber-200 rounded-lg focus:ring-2 focus:ring-amber-400 bg-white text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-medium text-gray-700 mb-0.5">
+                      Note (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={markPaidNote}
+                      onChange={(e) => setMarkPaidNote(e.target.value)}
+                      placeholder="e.g. Balance confirmed within 14 days"
+                      style={{ textTransform: "none" }}
+                      className="w-full px-2 py-1.5 border border-amber-200 rounded-lg focus:ring-2 focus:ring-amber-400 bg-white text-xs normal-case"
+                    />
+                  </div>
+                </div>
+              )}
 
               {markPaidError && (
                 <p className="text-red-600 text-[10px]">{markPaidError}</p>
